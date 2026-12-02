@@ -24,7 +24,11 @@ class UTextBlock;
  *  works the same on the host and on clients):
  *    health, MaxHealth            (BP_Character)
  *    Ammo, MaxAmmo, isReloading   (class Blueprints like BP_Dwarf_Boltrunner)
- *  If a character has no Ammo variable, the ammo box is hidden. If you have no character, the whole HUD is hidden.
+ *  If a character has no Ammo variable, the ammo box is hidden.
+ *
+ *  Death/respawn fade: when your character's isDead turns true (or you have no character), the screen fades to black;
+ *  when you control a living character again (the respawned one), it fades back in. No network events needed: it
+ *  just watches the replicated isDead variable and which character you control.
  *
  *  USiegeBreakersHUDSubsystem adds it to the screen.
  */
@@ -87,6 +91,14 @@ public:
 	UPROPERTY(EditAnywhere, Category="HUD|Ammo")
 	int32 ReloadingFontSize = 18;
 
+	/** Seconds to fade to black when you die */
+	UPROPERTY(EditAnywhere, Category="HUD|Death")
+	float FadeOutTime = 0.5f;
+
+	/** Seconds to fade back in once you respawn (also used when the match first loads) */
+	UPROPERTY(EditAnywhere, Category="HUD|Death")
+	float FadeInTime = 1.0f;
+
 protected:
 
 	/** Builds the layout the first time the widget is shown, because there is no widget asset */
@@ -106,7 +118,14 @@ protected:
 	TObjectPtr<UProgressBar> HealthLostBar;
 
 	UPROPERTY()
+	TObjectPtr<UBorder> HealthOutline;
+
+	UPROPERTY()
 	TObjectPtr<UBorder> AmmoBox;
+
+	/** Full-screen black layer for the death/respawn fade */
+	UPROPERTY()
+	TObjectPtr<UBorder> FadeLayer;
 
 	UPROPERTY()
 	TObjectPtr<UTextBlock> AmmoText;
@@ -125,6 +144,9 @@ protected:
 
 	/** The character we showed last frame; when it changes (spawn/respawn) the bar jumps instead of sliding */
 	TWeakObjectPtr<APawn> LastPawn;
+
+	/** How black the screen is (0 = clear, 1 = black). Starts black so the match fades in. */
+	float FadeAlpha = 1.0f;
 
 	/** Last ammo text we set, so we only rebuild the text when it changes */
 	FString LastAmmoString;

@@ -93,6 +93,7 @@ void USiegeBreakersHUDWidget::BuildLayout()
 	//   back:  white "just lost" bar on a dark background
 	//   front: red health bar with a see-through background, so the white shows past the end of the red
 	UBorder* Outline = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("HealthOutline"));
+	HealthOutline = Outline;
 	Outline->SetBrushColor(HealthOutlineColor);
 	Outline->SetPadding(FMargin(HealthOutlineThickness));
 
@@ -137,6 +138,13 @@ void USiegeBreakersHUDWidget::BuildLayout()
 
 	SiegeHUD::PinToCorner(Canvas->AddChildToCanvas(AmmoBox), FVector2D(1.0f, 1.0f), AmmoBoxSize, EdgeOffset);
 
+	// ---- Fade layer: black, covering the whole screen, on top of everything ----
+	FadeLayer = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("FadeLayer"));
+	FadeLayer->SetBrushColor(FLinearColor(0.0f, 0.0f, 0.0f, FadeAlpha));
+	UCanvasPanelSlot* FadeSlot = Canvas->AddChildToCanvas(FadeLayer);
+	FadeSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f)); // stretch to all four edges
+	FadeSlot->SetOffsets(FMargin(0.0f));
+
 	// The HUD never takes mouse clicks
 	SetVisibility(ESlateVisibility::HitTestInvisible);
 }
@@ -145,17 +153,36 @@ void USiegeBreakersHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDe
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
 
-	if (!HealthBar || !HealthLostBar || !AmmoBox || !AmmoText || !WidgetTree->RootWidget)
+	if (!HealthBar || !HealthLostBar || !HealthOutline || !AmmoBox || !AmmoText || !FadeLayer)
 	{
 		return;
 	}
 
-	// No character (e.g. dead/spectating, or still loading in): hide everything
 	APawn* Pawn = GetOwningPlayerPawn();
-	WidgetTree->RootWidget->SetVisibility(Pawn ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-	if (!Pawn)
+
+	// ---- Death/respawn fade ----
+	// Dead (or no character yet): fade to black. Alive: fade back in.
+	bool bDead = false;
+	if (Pawn)
 	{
-		LastPawn.Reset();
+		SiegeHUD::ReadBool(Pawn, TEXT("isDead"), bDead);
+	}
+	const bool bAlive = Pawn && !bDead;
+	FadeAlpha = bAlive
+		? FMath::FInterpConstantTo(FadeAlpha, 0.0f, InDeltaTime, 1.0f / FMath::Max(FadeInTime, 0.01f))
+		: FMath::FInterpConstantTo(FadeAlpha, 1.0f, InDeltaTime, 1.0f / FMath::Max(FadeOutTime, 0.01f));
+	FadeLayer->SetBrushColor(FLinearColor(0.0f, 0.0f, 0.0f, FadeAlpha));
+	FadeLayer->SetVisibility(FadeAlpha > 0.0f ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+
+	// Health and ammo only show while you're alive
+	HealthOutline->SetVisibility(bAlive ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	if (!bAlive)
+	{
+		AmmoBox->SetVisibility(ESlateVisibility::Collapsed);
+		if (!Pawn)
+		{
+			LastPawn.Reset();
+		}
 		return;
 	}
 
