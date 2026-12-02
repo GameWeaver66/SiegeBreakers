@@ -1,0 +1,192 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#include "UI/SiegeBreakersHUDWidget.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/Border.h"
+#include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
+#include "Components/ProgressBar.h"
+#include "Components/TextBlock.h"
+#include "GameFramework/Pawn.h"
+#include "Styling/SlateBrush.h"
+#include "UObject/UnrealType.h"
+
+namespace SiegeHUD
+{
+	/**
+	 *  Reads a number variable (float, double or int) from a Blueprint by name, e.g. "Ammo".
+	 *  Blueprint variables aren't visible to C++ directly, so we look them up by name (case doesn't matter).
+	 */
+	bool ReadNumber(const UObject* Object, FName Name, double& OutValue)
+	{
+		const FNumericProperty* Property = CastField<FNumericProperty>(Object->GetClass()->FindPropertyByName(Name));
+		if (!Property)
+		{
+			return false;
+		}
+
+		const void* Value = Property->ContainerPtrToValuePtr<void>(Object);
+		OutValue = Property->IsFloatingPoint() ? Property->GetFloatingPointPropertyValue(Value) : static_cast<double>(Property->GetSignedIntPropertyValue(Value));
+		return true;
+	}
+
+	/** Same, for a true/false variable */
+	bool ReadBool(const UObject* Object, FName Name, bool& OutValue)
+	{
+		const FBoolProperty* Property = CastField<FBoolProperty>(Object->GetClass()->FindPropertyByName(Name));
+		if (!Property)
+		{
+			return false;
+		}
+
+		OutValue = Property->GetPropertyValue_InContainer(Object);
+		return true;
+	}
+
+	/** A plain solid-colour brush (no texture), for the bar's background and fill */
+	FSlateBrush SolidBrush(const FLinearColor& Color)
+	{
+		FSlateBrush Brush;
+		Brush.DrawAs = ESlateBrushDrawType::Box;
+		Brush.TintColor = FSlateColor(Color);
+		return Brush;
+	}
+
+	/** Pins a widget to a screen corner. Corner (0,1) = bottom left, (1,1) = bottom right. */
+	void PinToCorner(UCanvasPanelSlot* Slot, const FVector2D& Corner, const FVector2D& Size, float EdgeOffset)
+	{
+		Slot->SetAnchors(FAnchors(Corner.X, Corner.Y));
+		Slot->SetAlignment(Corner); // the widget's own matching corner sits on the anchor
+		Slot->SetAutoSize(false);
+		Slot->SetSize(Size);
+
+		// Move in from the edges: right edge -> move left, bottom edge -> move up
+		Slot->SetPosition(FVector2D(Corner.X > 0.5f ? -EdgeOffset : EdgeOffset, Corner.Y > 0.5f ? -EdgeOffset : EdgeOffset));
+	}
+}
+
+TSharedRef<SWidget> USiegeBreakersHUDWidget::RebuildWidget()
+{
+	// No widget asset, so we make the widget tree ourselves (same trick as the menus)
+	if (!WidgetTree)
+	{
+		WidgetTree = NewObject<UWidgetTree>(this, TEXT("WidgetTree"), RF_Transient);
+	}
+
+	if (!WidgetTree->RootWidget)
+	{
+		BuildLayout();
+	}
+
+	return Super::RebuildWidget();
+}
+
+void USiegeBreakersHUDWidget::BuildLayout()
+{
+	// A canvas covering the whole screen lets us pin things to corners
+	UCanvasPanel* Canvas = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("HUDCanvas"));
+	WidgetTree->RootWidget = Canvas;
+
+	// ---- Health bar (bottom left): black outline (a border with padding) around a progress bar ----
+	UBorder* Outline = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("HealthOutline"));
+	Outline->SetBrushColor(HealthOutlineColor);
+	Outline->SetPadding(FMargin(HealthOutlineThickness));
+
+	HealthBar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), TEXT("HealthBar"));
+	FProgressBarStyle BarStyle = HealthBar->GetWidgetStyle();
+	BarStyle.BackgroundImage = SiegeHUD::SolidBrush(HealthEmptyColor);
+	BarStyle.FillImage = SiegeHUD::SolidBrush(FLinearColor::White); // tinted by FillColorAndOpacity below
+	BarStyle.MarqueeImage = SiegeHUD::SolidBrush(FLinearColor::White);
+	HealthBar->SetWidgetStyle(BarStyle);
+	HealthBar->SetFillColorAndOpacity(HealthFillColor);
+	HealthBar->SetPercent(1.0f);
+	Outline->SetContent(HealthBar);
+
+	SiegeHUD::PinToCorner(Canvas->AddChildToCanvas(Outline), FVector2D(0.0f, 1.0f), HealthBarSize, EdgeOffset);
+
+	// ---- Ammo box (bottom right): solid box with centred text ----
+	AmmoBox = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("AmmoBox"));
+	AmmoBox->SetBrushColor(AmmoBoxColor);
+	AmmoBox->SetHorizontalAlignment(HAlign_Center);
+	AmmoBox->SetVerticalAlignment(VAlign_Center);
+
+	AmmoText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("AmmoText"));
+	AmmoText->SetColorAndOpacity(FSlateColor(AmmoTextColor));
+	AmmoText->SetJustification(ETextJustify::Center);
+	FSlateFontInfo Font = AmmoText->GetFont();
+	Font.Size = AmmoFontSize;
+	AmmoText->SetFont(Font);
+	AmmoBox->SetContent(AmmoText);
+
+	SiegeHUD::PinToCorner(Canvas->AddChildToCanvas(AmmoBox), FVector2D(1.0f, 1.0f), AmmoBoxSize, EdgeOffset);
+
+	// The HUD never takes mouse clicks
+	SetVisibility(ESlateVisibility::HitTestInvisible);
+}
+
+void USiegeBreakersHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
+{
+	Super::NativeTick(MyGeometry, InDeltaTime);
+
+	if (!HealthBar || !AmmoBox || !AmmoText || !WidgetTree->RootWidget)
+	{
+		return;
+	}
+
+	// No character (e.g. dead/spectating, or still loading in): hide everything
+	APawn* Pawn = GetOwningPlayerPawn();
+	WidgetTree->RootWidget->SetVisibility(Pawn ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	if (!Pawn)
+	{
+		LastPawn.Reset();
+		return;
+	}
+
+	// ---- Health ----
+	double Health = 0.0;
+	double MaxHealth = 0.0;
+	if (SiegeHUD::ReadNumber(Pawn, TEXT("health"), Health) && SiegeHUD::ReadNumber(Pawn, TEXT("MaxHealth"), MaxHealth) && MaxHealth > 0.0)
+	{
+		const float TargetPercent = FMath::Clamp(static_cast<float>(Health / MaxHealth), 0.0f, 1.0f);
+
+		// New character (spawn/respawn): show its health right away. Otherwise slide smoothly toward it.
+		DisplayedHealthPercent = (LastPawn.Get() != Pawn)
+			? TargetPercent
+			: FMath::FInterpTo(DisplayedHealthPercent, TargetPercent, InDeltaTime, HealthDrainSpeed);
+
+		HealthBar->SetPercent(DisplayedHealthPercent);
+	}
+	LastPawn = Pawn;
+
+	// ---- Ammo ----
+	double Ammo = 0.0;
+	double MaxAmmo = 0.0;
+	if (!SiegeHUD::ReadNumber(Pawn, TEXT("Ammo"), Ammo) || !SiegeHUD::ReadNumber(Pawn, TEXT("MaxAmmo"), MaxAmmo))
+	{
+		AmmoBox->SetVisibility(ESlateVisibility::Collapsed); // this class has no ammo
+		return;
+	}
+	AmmoBox->SetVisibility(ESlateVisibility::HitTestInvisible);
+
+	bool bReloading = false;
+	SiegeHUD::ReadBool(Pawn, TEXT("isReloading"), bReloading);
+
+	const FString AmmoString = bReloading
+		? TEXT("RELOADING")
+		: FString::Printf(TEXT("%d / %d"), FMath::RoundToInt(Ammo), FMath::RoundToInt(MaxAmmo));
+
+	if (AmmoString != LastAmmoString)
+	{
+		AmmoText->SetText(FText::FromString(AmmoString));
+
+		if (bReloading != bLastReloading || LastAmmoString.IsEmpty())
+		{
+			FSlateFontInfo Font = AmmoText->GetFont();
+			Font.Size = bReloading ? ReloadingFontSize : AmmoFontSize;
+			AmmoText->SetFont(Font);
+		}
+
+		LastAmmoString = AmmoString;
+		bLastReloading = bReloading;
+	}
+}
