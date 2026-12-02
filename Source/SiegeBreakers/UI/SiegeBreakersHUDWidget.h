@@ -13,7 +13,8 @@ class UTextBlock;
 /**
  *  The in-game HUD, built entirely in C++ like the menus (no widget asset).
  *
- *    Bottom left:  health bar with an outline; drains smoothly when you take damage.
+ *    Bottom left:  health bar with an outline. On damage the red slides down, leaving a white "just lost" strip
+ *                  that waits a moment, then slides down to the red too (so you can see how much you lost).
  *    Bottom right: ammo box showing "Ammo / MaxAmmo" (or "RELOADING").
  *
  *  Both are pinned to a screen corner with a fixed offset, and Unreal's DPI scaling resizes them with the
@@ -55,9 +56,21 @@ public:
 	UPROPERTY(EditAnywhere, Category="HUD|Health")
 	FLinearColor HealthFillColor = FLinearColor(0.8f, 0.05f, 0.05f, 1.0f);
 
-	/** How fast the bar slides to the new value (higher = faster; 10 is roughly 0.3 seconds) */
+	/** Colour of the "just lost" strip behind the red */
+	UPROPERTY(EditAnywhere, Category="HUD|Health")
+	FLinearColor HealthLostColor = FLinearColor::White;
+
+	/** How fast the red slides to the new value (higher = faster; 10 is roughly 0.3 seconds) */
 	UPROPERTY(EditAnywhere, Category="HUD|Health")
 	float HealthDrainSpeed = 10.0f;
+
+	/** Seconds the white strip waits after the last hit before it starts sliding down */
+	UPROPERTY(EditAnywhere, Category="HUD|Health")
+	float HealthLostDelay = 0.6f;
+
+	/** How fast the white strip slides down once it starts (lower = slower than the red) */
+	UPROPERTY(EditAnywhere, Category="HUD|Health")
+	float HealthLostDrainSpeed = 4.0f;
 
 	UPROPERTY(EditAnywhere, Category="HUD|Ammo")
 	FVector2D AmmoBoxSize = FVector2D(160.0f, 60.0f);
@@ -84,8 +97,13 @@ protected:
 
 	void BuildLayout();
 
+	/** Red bar: your health */
 	UPROPERTY()
 	TObjectPtr<UProgressBar> HealthBar;
+
+	/** White bar behind the red: health you just lost */
+	UPROPERTY()
+	TObjectPtr<UProgressBar> HealthLostBar;
 
 	UPROPERTY()
 	TObjectPtr<UBorder> AmmoBox;
@@ -95,6 +113,15 @@ protected:
 
 	/** What the bar currently shows (0-1); slides toward the real health each frame */
 	float DisplayedHealthPercent = 1.0f;
+
+	/** What the white strip currently shows (0-1) */
+	float DisplayedLostPercent = 1.0f;
+
+	/** Seconds left before the white strip starts sliding (reset on every hit) */
+	float LostDelayRemaining = 0.0f;
+
+	/** Health target last frame, to spot new hits */
+	float LastTargetPercent = 1.0f;
 
 	/** The character we showed last frame; when it changes (spawn/respawn) the bar jumps instead of sliding */
 	TWeakObjectPtr<APawn> LastPawn;

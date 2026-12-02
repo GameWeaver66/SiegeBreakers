@@ -5,6 +5,8 @@
 #include "Components/Border.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/Overlay.h"
+#include "Components/OverlaySlot.h"
 #include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
 #include "GameFramework/Pawn.h"
@@ -87,20 +89,35 @@ void USiegeBreakersHUDWidget::BuildLayout()
 	UCanvasPanel* Canvas = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("HUDCanvas"));
 	WidgetTree->RootWidget = Canvas;
 
-	// ---- Health bar (bottom left): black outline (a border with padding) around a progress bar ----
+	// ---- Health bar (bottom left): black outline (a border with padding) around two stacked bars ----
+	//   back:  white "just lost" bar on a dark background
+	//   front: red health bar with a see-through background, so the white shows past the end of the red
 	UBorder* Outline = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("HealthOutline"));
 	Outline->SetBrushColor(HealthOutlineColor);
 	Outline->SetPadding(FMargin(HealthOutlineThickness));
 
-	HealthBar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), TEXT("HealthBar"));
-	FProgressBarStyle BarStyle = HealthBar->GetWidgetStyle();
-	BarStyle.BackgroundImage = SiegeHUD::SolidBrush(HealthEmptyColor);
-	BarStyle.FillImage = SiegeHUD::SolidBrush(FLinearColor::White); // tinted by FillColorAndOpacity below
-	BarStyle.MarqueeImage = SiegeHUD::SolidBrush(FLinearColor::White);
-	HealthBar->SetWidgetStyle(BarStyle);
-	HealthBar->SetFillColorAndOpacity(HealthFillColor);
-	HealthBar->SetPercent(1.0f);
-	Outline->SetContent(HealthBar);
+	UOverlay* Bars = WidgetTree->ConstructWidget<UOverlay>(UOverlay::StaticClass(), TEXT("HealthBars"));
+	Outline->SetContent(Bars);
+
+	auto MakeBar = [this, Bars](const FName Name, const FLinearColor& Background, const FLinearColor& Fill)
+	{
+		UProgressBar* Bar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), Name);
+		FProgressBarStyle BarStyle = Bar->GetWidgetStyle();
+		BarStyle.BackgroundImage = SiegeHUD::SolidBrush(Background);
+		BarStyle.FillImage = SiegeHUD::SolidBrush(FLinearColor::White); // tinted by FillColorAndOpacity below
+		BarStyle.MarqueeImage = SiegeHUD::SolidBrush(FLinearColor::White);
+		Bar->SetWidgetStyle(BarStyle);
+		Bar->SetFillColorAndOpacity(Fill);
+		Bar->SetPercent(1.0f);
+
+		UOverlaySlot* BarSlot = Bars->AddChildToOverlay(Bar);
+		BarSlot->SetHorizontalAlignment(HAlign_Fill);
+		BarSlot->SetVerticalAlignment(VAlign_Fill);
+		return Bar;
+	};
+
+	HealthLostBar = MakeBar(TEXT("HealthLostBar"), HealthEmptyColor, HealthLostColor);
+	HealthBar = MakeBar(TEXT("HealthBar"), FLinearColor::Transparent, HealthFillColor);
 
 	SiegeHUD::PinToCorner(Canvas->AddChildToCanvas(Outline), FVector2D(0.0f, 1.0f), HealthBarSize, EdgeOffset);
 
@@ -128,7 +145,7 @@ void USiegeBreakersHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDe
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
 
-	if (!HealthBar || !AmmoBox || !AmmoText || !WidgetTree->RootWidget)
+	if (!HealthBar || !HealthLostBar || !AmmoBox || !AmmoText || !WidgetTree->RootWidget)
 	{
 		return;
 	}
@@ -149,11 +166,35 @@ void USiegeBreakersHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDe
 	{
 		const float TargetPercent = FMath::Clamp(static_cast<float>(Health / MaxHealth), 0.0f, 1.0f);
 
-		// New character (spawn/respawn): show its health right away. Otherwise slide smoothly toward it.
-		DisplayedHealthPercent = (LastPawn.Get() != Pawn)
-			? TargetPercent
-			: FMath::FInterpTo(DisplayedHealthPercent, TargetPercent, InDeltaTime, HealthDrainSpeed);
+		if (LastPawn.Get() != Pawn)
+		{
+			// New character (spawn/respawn): show its health right away, no sliding
+			DisplayedHealthPercent = TargetPercent;
+			DisplayedLostPercent = TargetPercent;
+			LostDelayRemaining = 0.0f;
+		}
+		else
+		{
+			// A new hit restarts the white strip's wait
+			if (TargetPercent < LastTargetPercent)
+			{
+				LostDelayRemaining = HealthLostDelay;
+			}
 
+			// Red slides toward the real health
+			DisplayedHealthPercent = FMath::FInterpTo(DisplayedHealthPercent, TargetPercent, InDeltaTime, HealthDrainSpeed);
+
+			// White waits, then slides down to the red. It never sits below the red (healing pulls it up).
+			LostDelayRemaining = FMath::Max(0.0f, LostDelayRemaining - InDeltaTime);
+			if (LostDelayRemaining <= 0.0f)
+			{
+				DisplayedLostPercent = FMath::FInterpTo(DisplayedLostPercent, DisplayedHealthPercent, InDeltaTime, HealthLostDrainSpeed);
+			}
+			DisplayedLostPercent = FMath::Max(DisplayedLostPercent, DisplayedHealthPercent);
+		}
+		LastTargetPercent = TargetPercent;
+
+		HealthLostBar->SetPercent(DisplayedLostPercent);
 		HealthBar->SetPercent(DisplayedHealthPercent);
 	}
 	LastPawn = Pawn;
